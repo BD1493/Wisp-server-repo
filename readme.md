@@ -1,6 +1,6 @@
 # ⚡ BD Private Wisp Relay
 
-A lightweight, password-protected **Wisp WebSocket-to-TCP relay server** powered by [`@mercuryworkshop/wisp-js`](https://github.com) and Node.js, complete with a real-time dark-mode telemetry dashboard.
+A lightweight, password-protected **Wisp WebSocket-to-TCP relay server** powered by [`@mercuryworkshop/wisp-js`](https://github.com/MercuryWorkshop/wisp-js) and Node.js, complete with a real-time dark-mode telemetry dashboard.
 
 Built to power browser-based WebAssembly VMs (like `firefox-wasm`) and Service-Worker web proxies (like Ultraviolet and Scramjet) with zero external database dependencies.
 
