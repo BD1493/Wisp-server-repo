@@ -3,21 +3,18 @@ import os from 'node:os';
 import { server as wisp } from '@mercuryworkshop/wisp-js/server';
 
 const PORT = process.env.PORT || 10000;
-const PASSWORD = process.env.WISP_PASSWORD || 'change-me-123';
+const PASSWORD = (process.env.WISP_PASSWORD || 'change-me-123').trim();
 
-// Live server statistics
 const stats = {
   startedAt: Date.now(),
   activeConnections: 0,
   totalConnections: 0,
   rejectedConnections: 0,
-  bytesIn: 0,
-  bytesOut: 0,
   clients: new Map()
 };
 
 function formatBytes(bytes) {
-  if (bytes === 0) return '0 B';
+  if (!bytes) return '0 B';
   const k = 1024;
   const sizes = ['B', 'KB', 'MB', 'GB'];
   const i = Math.floor(Math.log(bytes) / Math.log(k));
@@ -34,10 +31,9 @@ function formatUptime(ms) {
 }
 
 const server = http.createServer((req, res) => {
-  // JSON stats endpoint for the live dashboard
   if (req.url === '/api/stats') {
     const mem = process.memoryUsage();
-    const load1m = os.loadavg()[0] || 0;
+    const load1m = Array.isArray(os.loadavg()) ? os.loadavg()[0] : 0;
     res.writeHead(200, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify({
       status: 'Online',
@@ -45,8 +41,6 @@ const server = http.createServer((req, res) => {
       activeConnections: stats.activeConnections,
       totalConnections: stats.totalConnections,
       rejectedConnections: stats.rejectedConnections,
-      bytesIn: formatBytes(stats.bytesIn),
-      bytesOut: formatBytes(stats.bytesOut),
       ramUsed: formatBytes(mem.rss),
       cpuLoad: load1m.toFixed(2),
       activeClients: Array.from(stats.clients.values())
@@ -54,7 +48,6 @@ const server = http.createServer((req, res) => {
     return;
   }
 
-  // Live Dashboard UI
   res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
   res.end(`<!DOCTYPE html>
 <html lang="en">
@@ -65,32 +58,48 @@ const server = http.createServer((req, res) => {
   <style>
     * { box-sizing: border-box; margin: 0; padding: 0; }
     body {
-      background: #0b0d13;
+      background: radial-gradient(circle at top, #131826 0%, #090b10 75%);
       color: #f3f4f6;
       font-family: system-ui, -apple-system, sans-serif;
       padding: 32px 20px;
       display: flex;
       justify-content: center;
+      line-height: 1.5;
     }
-    .container { width: 100%; max-width: 880px; }
+    .container { width: 100%; max-width: 900px; }
     header {
       display: flex;
+      flex-wrap: wrap;
       justify-content: space-between;
       align-items: center;
+      gap: 12px;
       margin-bottom: 24px;
       padding-bottom: 16px;
       border-bottom: 1px solid #1f2433;
     }
     h1 { font-size: 22px; font-weight: 700; display: flex; align-items: center; gap: 10px; }
+    .header-actions { display: flex; align-items: center; gap: 10px; }
     .badge {
       background: rgba(16, 185, 129, 0.15);
       color: #10b981;
       border: 1px solid rgba(16, 185, 129, 0.35);
-      padding: 4px 12px;
+      padding: 5px 12px;
       border-radius: 999px;
       font-size: 13px;
       font-weight: 600;
     }
+    .gh-btn {
+      background: #1f2433;
+      color: #f3f4f6;
+      text-decoration: none;
+      border: 1px solid #2f374d;
+      padding: 5px 14px;
+      border-radius: 999px;
+      font-size: 13px;
+      font-weight: 600;
+      transition: background 0.15s ease;
+    }
+    .gh-btn:hover { background: #ff6b35; border-color: #ff6b35; color: #fff; }
     .grid {
       display: grid;
       grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
@@ -98,7 +107,7 @@ const server = http.createServer((req, res) => {
       margin-bottom: 24px;
     }
     .card {
-      background: #131722;
+      background: rgba(19, 23, 34, 0.9);
       border: 1px solid #1f2433;
       border-radius: 12px;
       padding: 18px;
@@ -107,67 +116,84 @@ const server = http.createServer((req, res) => {
     .value { font-size: 26px; font-weight: 700; margin-top: 6px; color: #fff; }
     .small-val { font-size: 20px; padding-top: 4px; }
     .panel {
-      background: #131722;
+      background: rgba(19, 23, 34, 0.9);
       border: 1px solid #1f2433;
       border-radius: 12px;
       padding: 20px;
+      margin-bottom: 20px;
     }
-    .panel h2 { font-size: 15px; margin-bottom: 12px; color: #d1d5db; }
+    .panel h2 { font-size: 16px; margin-bottom: 12px; color: #fff; }
+    .panel p { font-size: 13px; color: #9ca3af; margin-bottom: 12px; }
+    .code-box {
+      background: #090b10;
+      border: 1px solid #262d40;
+      border-radius: 8px;
+      padding: 10px 14px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 13px;
+      color: #ff8c5a;
+      overflow-x: auto;
+      margin-bottom: 14px;
+    }
+    .steps { padding-left: 18px; font-size: 13px; color: #d1d5db; }
+    .steps li { margin-bottom: 8px; }
+    .steps code {
+      background: #090b10;
+      border: 1px solid #262d40;
+      padding: 2px 6px;
+      border-radius: 5px;
+      color: #93c5fd;
+      font-size: 12px;
+    }
+    .steps a { color: #ff6b35; text-decoration: none; font-weight: 600; }
+    .steps a:hover { text-decoration: underline; }
     table { width: 100%; border-collapse: collapse; font-size: 13px; }
     th, td { text-align: left; padding: 10px 8px; border-bottom: 1px solid #1f2433; }
     th { color: #9ca3af; font-weight: 600; }
-    .empty { color: #6b7280; font-size: 13px; padding: 12px 0; }
+    .empty { color: #6b7280; font-size: 13px; padding: 8px 0; }
   </style>
 </head>
 <body>
   <div class="container">
     <header>
       <h1>⚡ BD Private Wisp Relay</h1>
-      <span class="badge" id="status">● Online</span>
+      <div class="header-actions">
+        <a class="gh-btn" href="https://github.com" target="_blank" rel="noreferrer">⭐ GitHub Repo</a>
+        <span class="badge">● Online</span>
+      </div>
     </header>
 
     <div class="grid">
-      <div class="card">
-        <div class="label">Active VMs / Browsers</div>
-        <div class="value" id="active">0</div>
-      </div>
-      <div class="card">
-        <div class="label">Total Sessions</div>
-        <div class="value" id="total">0</div>
-      </div>
-      <div class="card">
-        <div class="label">Blocked Attempts</div>
-        <div class="value" id="rejected">0</div>
-      </div>
-      <div class="card">
-        <div class="label">Uptime</div>
-        <div class="value small-val" id="uptime">0s</div>
-      </div>
-      <div class="card">
-        <div class="label">Traffic Downloaded</div>
-        <div class="value small-val" id="bytes-out">0 B</div>
-      </div>
-      <div class="card">
-        <div class="label">Traffic Uploaded</div>
-        <div class="value small-val" id="bytes-in">0 B</div>
-      </div>
-      <div class="card">
-        <div class="label">Server RAM</div>
-        <div class="value small-val" id="ram">0 MB</div>
-      </div>
-      <div class="card">
-        <div class="label">CPU Load (1m)</div>
-        <div class="value small-val" id="cpu">0.00</div>
-      </div>
+      <div class="card"><div class="label">Active VMs / Browsers</div><div class="value" id="active">0</div></div>
+      <div class="card"><div class="label">Total Sessions</div><div class="value" id="total">0</div></div>
+      <div class="card"><div class="label">Blocked Attempts</div><div class="value" id="rejected">0</div></div>
+      <div class="card"><div class="label">Uptime</div><div class="value small-val" id="uptime">0s</div></div>
+      <div class="card"><div class="label">Server RAM</div><div class="value small-val" id="ram">0 MB</div></div>
+      <div class="card"><div class="label">CPU Load (1m)</div><div class="value small-val" id="cpu">0.00</div></div>
     </div>
 
     <div class="panel">
-      <h2>Connected VMs & Sessions</h2>
+      <h2>🖥️ Connected VMs & Sessions</h2>
       <div id="clients-wrap"><div class="empty">No active VMs or browsers connected right now.</div></div>
+    </div>
+
+    <div class="panel">
+      <h2>🔌 How to Connect & Deploy Your Own Free Server</h2>
+      <p>This relay tunnels TCP traffic over WebSockets for WebAssembly VMs (like <strong>firefox-wasm</strong>) and Wisp proxies (like <strong>Ultraviolet</strong> / <strong>Scramjet</strong>).</p>
+      <div class="code-box" id="ws-example">wss://://onrender.com</div>
+      <ol class="steps">
+        <li><strong>Connect to this server:</strong> Paste the WebSocket URL above (replacing <code>YOUR_PASSWORD</code> with your server key) into your Wisp client or VM launcher.</li>
+        <li><strong>Make your own free Wisp server:</strong> Fork or clone the source code from <a href="https://github.com" target="_blank" rel="noreferrer">://github.com</a>.</li>
+        <li><strong>Deploy for $0 on Render:</strong> Create a free <strong>Web Service</strong> on <a href="https://render.com" target="_blank" rel="noreferrer">Render.com</a>, connect your forked repo, and add an environment variable named <code>WISP_PASSWORD</code> with your secret password.</li>
+        <li><strong>Keep it awake 24/7 (Optional):</strong> Add your Render <code>https://</code> URL to a free monitor on <a href="https://uptimerobot.com" target="_blank" rel="noreferrer">UptimeRobot</a> to ping it every 10 minutes.</li>
+      </ol>
     </div>
   </div>
 
   <script>
+    document.getElementById('ws-example').textContent =
+      (location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/YOUR_PASSWORD/';
+
     async function refresh() {
       try {
         const res = await fetch('/api/stats');
@@ -176,11 +202,8 @@ const server = http.createServer((req, res) => {
         document.getElementById('total').textContent = data.totalConnections;
         document.getElementById('rejected').textContent = data.rejectedConnections;
         document.getElementById('uptime').textContent = data.uptime;
-        document.getElementById('bytes-out').textContent = data.bytesOut;
-        document.getElementById('bytes-in').textContent = data.bytesIn;
         document.getElementById('ram').textContent = data.ramUsed;
         document.getElementById('cpu').textContent = data.cpuLoad;
-
         const wrap = document.getElementById('clients-wrap');
         if (!data.activeClients.length) {
           wrap.innerHTML = '<div class="empty">No active VMs or browsers connected right now.</div>';
@@ -198,20 +221,20 @@ const server = http.createServer((req, res) => {
 </html>`);
 });
 
-// Authenticate WebSocket connections via URL path: wss://://onrender.com
 server.on('upgrade', (req, socket, head) => {
-  const pathname = new URL(req.url, `http://${req.headers.host}`).pathname;
-  const expectedPrefix = `/${PASSWORD}`;
+  const rawPath = new URL(req.url, 'http://localhost').pathname;
+  const decodedPath = decodeURIComponent(rawPath);
+  const firstSegment = decodedPath.split('/').filter(Boolean)[0] || '';
 
-  if (pathname !== expectedPrefix && !pathname.startsWith(`${expectedPrefix}/`)) {
+  if (firstSegment !== PASSWORD) {
     stats.rejectedConnections++;
-    socket.write('HTTP/1.1 401 Unauthorized\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\nInvalid Wisp password');
+    console.log(`[Rejected] Expected "${PASSWORD}", got "${firstSegment}"`);
+    socket.write('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n');
     socket.destroy();
     return;
   }
 
-  // Strip the password prefix before handing the stream to wisp-js
-  req.url = pathname.slice(expectedPrefix.length) || '/';
+  req.url = '/';
 
   const id = Math.random().toString(36).slice(2, 8).toUpperCase();
   stats.activeConnections++;
@@ -222,21 +245,12 @@ server.on('upgrade', (req, socket, head) => {
     ua: (req.headers['user-agent'] || 'Unknown').slice(0, 60)
   });
 
-  socket.on('data', (chunk) => { stats.bytesIn += chunk.length; });
-  const origWrite = socket.write.bind(socket);
-  socket.write = function (chunk, ...args) {
-    if (chunk) stats.bytesOut += Buffer.byteLength(chunk);
-    return origWrite(chunk, ...args);
-  };
-
   socket.on('close', () => {
     stats.activeConnections = Math.max(0, stats.activeConnections - 1);
     stats.clients.delete(id);
   });
-
   wisp.routeRequest(req, socket, head);
-});
-
-server.listen(PORT, '0.0.0.0', () => {
-  console.log(`Password-protected Wisp server listening on ${PORT}`);
-});
+  });
+  server.listen(PORT, '0.0.0.0', () => {
+  console.log(Password-protected Wisp server listening on ${PORT} (Password length: ${PASSWORD.length}));
+  });
