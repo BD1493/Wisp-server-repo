@@ -7,6 +7,7 @@ const PASSWORD = (process.env.WISP_PASSWORD || 'change-me-123').trim();
 
 const stats = {
   startedAt: Date.now(),
+  serverOnline: true,
   activeConnections: 0,
   totalConnections: 0,
   rejectedConnections: 0,
@@ -16,11 +17,11 @@ const stats = {
 };
 
 function formatBytes(bytes) {
-  if (!bytes) return '0 B';
+  if (!bytes || bytes <= 0) return '0 B';
   const k = 1024;
   const sizes = ['B', 'KB', 'MB', 'GB'];
   const i = Math.floor(Math.log(bytes) / Math.log(k));
-  return `${(bytes / Math.pow(k, i)).toFixed(2)} ${sizes[i]}`;
+  return (bytes / Math.pow(k, i)).toFixed(2) + ' ' + sizes[i];
 }
 
 function formatUptime(ms) {
@@ -29,7 +30,7 @@ function formatUptime(ms) {
   const h = Math.floor((sec % 86400) / 3600);
   const m = Math.floor((sec % 3600) / 60);
   const s = sec % 60;
-  return `${d > 0 ? d + 'd ' : ''}${h}h ${m}m ${s}s`;
+  return (d > 0 ? d + 'd ' : '') + h + 'h ' + m + 'm ' + s + 's';
 }
 
 function getClientIp(req) {
@@ -40,10 +41,29 @@ function getClientIp(req) {
   return req.socket.remoteAddress || 'Unknown';
 }
 
-const server = http.createServer((req, res) => {
-  const reqUrl = new URL(req.url, 'http://localhost');
+function readJsonBody(req) {
+  return new Promise((resolve) => {
+    let raw = '';
+    req.on('data', (chunk) => {
+      raw += chunk;
+      if (raw.length > 10000) req.destroy();
+    });
+    req.on('end', () => {
+      try {
+        resolve(JSON.parse(raw || '{}'));
+      } catch {
+        resolve({});
+      }
+    });
+    req.on('error', () => resolve({}));
+  });
+}
 
-  if (reqUrl.pathname === '/api/stats') {
+const server = http.createServer(async (req, res) => {
+  const parsedUrl = new URL(req.url, 'http://localhost');
+  const pathname = parsedUrl.pathname;
+
+  if (pathname === '/api/stats') {
     const mem = process.memoryUsage();
     const loads = os.loadavg();
     const load1m = Array.isArray(loads) && typeof loads[0] === 'number' ? loads[0] : 0;
@@ -53,7 +73,7 @@ const server = http.createServer((req, res) => {
       'Cache-Control': 'no-store, no-cache, must-revalidate'
     });
     res.end(JSON.stringify({
-      status: 'Online',
+      serverOnline: stats.serverOnline,
       uptime: formatUptime(Date.now() - stats.startedAt),
       activeConnections: stats.activeConnections,
       totalConnections: stats.totalConnections,
@@ -66,48 +86,80 @@ const server = http.createServer((req, res) => {
     return;
   }
 
-  if (reqUrl.pathname === '/api/admin' && req.method === 'POST') {
-    let body = '';
-    req.on('data', (chunk) => { body += chunk; });
-    req.on('end', () => {
-      try {
-        const data = JSON.parse(body || '{}');
-        if ((data.password || '').trim() !== PASSWORD) {
-          res.writeHead(401, { 'Content-Type': 'application/json' });
-          res.end(JSON.stringify({ ok: false, error: 'Invalid server password' }));
-          return;
-        }
+  if (pathname === '/api/admin' && req.method === 'POST') {
+    const body = await readJsonBody(req);
+    const providedPass = String(body.password || '').trim();
 
-        if (data.action === 'disconnect' && data.id) {
-          const sock = stats.sockets.get(data.id);
-          if (sock) sock.destroy();
-          stats.clients.delete(data.id);
-          stats.sockets.delete(data.id);
-        } else if (data.action === 'block' && data.ip) {
-          stats.blockedIps.add(data.ip);
-          for (const [cid, client] of stats.clients.entries()) {
-            if (client.ip === data.ip) {
-              const sock = stats.sockets.get(cid);
-              if (sock) sock.destroy();
-              stats.clients.delete(cid);
-              stats.sockets.delete(cid);
-            }
-          }
-        } else if (data.action === 'unblock' && data.ip) {
-          stats.blockedIps.delete(data.ip);
-        }
+    if (providedPass !== PASSWORD) {
+      res.writeHead(401, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: false, error: 'Incorrect password.' }));
+      return;
+    }
 
-        res.writeHead(200, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({ ok: true }));
-      } catch (err) {
-        res.writeHead(400, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({ ok: false, error: 'Bad request' }));
+    const { action, id, ip } = body;
+
+    if (action === 'toggle_status') {
+      stats.serverOnline = !stats.serverOnline;
+      if (!stats.serverOnline) {
+        for (const [sid, sock] of stats.sockets.entries()) {
+          try { sock.destroy(); } catch {}
+          stats.sockets.delete(sid);
+          stats.clients.delete(sid);
+        }
+        stats.activeConnections = 0;
       }
-    });
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: true, serverOnline: stats.serverOnline }));
+      return;
+    }
+
+    if (action === 'disconnect' && id) {
+      const sock = stats.sockets.get(id);
+      if (sock) {
+        try { sock.destroy(); } catch {}
+        stats.sockets.delete(id);
+      }
+      stats.clients.delete(id);
+      stats.activeConnections = Math.max(0, stats.clients.size);
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: true }));
+      return;
+    }
+
+    if (action === 'block' && id) {
+      const client = stats.clients.get(id);
+      const targetIp = (client && client.ip) || ip;
+      if (targetIp && targetIp !== 'Unknown') {
+        stats.blockedIps.add(targetIp);
+      }
+      const sock = stats.sockets.get(id);
+      if (sock) {
+        try { sock.destroy(); } catch {}
+        stats.sockets.delete(id);
+      }
+      stats.clients.delete(id);
+      stats.activeConnections = Math.max(0, stats.clients.size);
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: true }));
+      return;
+    }
+
+    if (action === 'unblock' && ip) {
+      stats.blockedIps.delete(ip);
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: true }));
+      return;
+    }
+
+    res.writeHead(400, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ ok: false, error: 'Invalid action.' }));
     return;
   }
 
-  res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+  res.writeHead(200, {
+    'Content-Type': 'text/html; charset=utf-8',
+    'Cache-Control': 'no-store'
+  });
   res.end(`<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -125,7 +177,7 @@ const server = http.createServer((req, res) => {
       justify-content: center;
       line-height: 1.5;
     }
-    .container { width: 100%; max-width: 940px; }
+    .container { width: 100%; max-width: 960px; }
     header {
       display: flex;
       flex-wrap: wrap;
@@ -137,27 +189,40 @@ const server = http.createServer((req, res) => {
       border-bottom: 1px solid #1f2433;
     }
     h1 { font-size: 22px; font-weight: 700; display: flex; align-items: center; gap: 10px; }
-    .header-actions { display: flex; align-items: center; gap: 10px; }
-    .badge {
-      background: rgba(16, 185, 129, 0.15);
-      color: #10b981;
-      border: 1px solid rgba(16, 185, 129, 0.35);
-      padding: 5px 12px;
+    .header-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+    .status-toggle {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 6px 14px;
       border-radius: 999px;
       font-size: 13px;
-      font-weight: 600;
+      font-weight: 700;
+      cursor: pointer;
+      transition: all 0.15s ease;
     }
-    .badge.offline {
+    .status-toggle.online {
+      background: rgba(16, 185, 129, 0.15);
+      color: #10b981;
+      border: 1px solid rgba(16, 185, 129, 0.4);
+    }
+    .status-toggle.online:hover {
+      background: rgba(16, 185, 129, 0.28);
+    }
+    .status-toggle.offline {
       background: rgba(239, 68, 68, 0.15);
       color: #f87171;
-      border-color: rgba(239, 68, 68, 0.35);
+      border: 1px solid rgba(239, 68, 68, 0.45);
+    }
+    .status-toggle.offline:hover {
+      background: rgba(239, 68, 68, 0.28);
     }
     .gh-btn {
       background: #1f2433;
       color: #f3f4f6;
       text-decoration: none;
       border: 1px solid #2f374d;
-      padding: 5px 14px;
+      padding: 6px 14px;
       border-radius: 999px;
       font-size: 13px;
       font-weight: 600;
@@ -175,7 +240,7 @@ const server = http.createServer((req, res) => {
       border-radius: 12px;
       padding: 18px;
     }
-    .label { font-size: 11px; color: #9ca3af; text-transform: uppercase; letter-spacing: 0.05em; }
+    .label { font-size: 12px; color: #9ca3af; text-transform: uppercase; letter-spacing: 0.05em; }
     .value { font-size: 26px; font-weight: 700; margin-top: 6px; color: #fff; }
     .small-val { font-size: 20px; padding-top: 4px; }
     .panel {
@@ -192,7 +257,7 @@ const server = http.createServer((req, res) => {
       margin-bottom: 12px;
     }
     .panel h2 { font-size: 16px; color: #fff; }
-    .live-dot { font-size: 12px; color: #10b981; font-weight: 600; }
+    .live-dot { font-size: 12px; color: #34d399; font-weight: 600; }
     .panel p { font-size: 13px; color: #9ca3af; margin-bottom: 12px; }
     .code-box {
       background: #090b10;
@@ -220,21 +285,32 @@ const server = http.createServer((req, res) => {
     th, td { text-align: left; padding: 10px 8px; border-bottom: 1px solid #1f2433; }
     th { color: #9ca3af; font-weight: 600; }
     .empty { color: #6b7280; font-size: 13px; padding: 8px 0; }
-    .btn-kick, .btn-ban, .btn-unban {
-      border: none;
+    .btn-sm {
+      padding: 5px 10px;
       border-radius: 6px;
-      padding: 4px 10px;
       font-size: 12px;
       font-weight: 600;
+      border: none;
       cursor: pointer;
-      margin-right: 4px;
+      margin-right: 6px;
     }
     .btn-kick { background: #374151; color: #fff; }
     .btn-kick:hover { background: #4b5563; }
-    .btn-ban { background: rgba(239, 68, 68, 0.2); color: #f87171; border: 1px solid rgba(239, 68, 68, 0.4); }
-    .btn-ban:hover { background: #ef4444; color: #fff; }
-    .btn-unban { background: rgba(16, 185, 129, 0.2); color: #34d399; border: 1px solid rgba(16, 185, 129, 0.4); }
-    .btn-unban:hover { background: #10b981; color: #fff; }
+    .btn-block { background: rgba(239, 68, 68, 0.2); color: #f87171; border: 1px solid rgba(239, 68, 68, 0.4); }
+    .btn-block:hover { background: #ef4444; color: #fff; }
+    .btn-unblock { background: rgba(16, 185, 129, 0.15); color: #34d399; border: 1px solid rgba(16, 185, 129, 0.35); }
+    .btn-unblock:hover { background: #10b981; color: #fff; }
+    .ip-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      background: #090b10;
+      border: 1px solid #262d40;
+      padding: 5px 10px;
+      border-radius: 8px;
+      margin: 4px 6px 4px 0;
+      font-size: 12px;
+    }
   </style>
 </head>
 <body>
@@ -243,7 +319,9 @@ const server = http.createServer((req, res) => {
       <h1>⚡ BD Private Wisp Relay</h1>
       <div class="header-actions">
         <a class="gh-btn" href="https://github.com/BD1493/Wisp-server-repo" target="_blank" rel="noreferrer">⭐ GitHub Repo</a>
-        <span class="badge" id="status-badge">● Online</span>
+        <button type="button" id="status-toggle-btn" class="status-toggle online" title="Click to toggle server Online/Offline">
+          ● Online (Click to Pause)
+        </button>
       </div>
     </header>
 
@@ -251,15 +329,15 @@ const server = http.createServer((req, res) => {
       <div class="card"><div class="label">Active VMs / Browsers</div><div class="value" id="active">0</div></div>
       <div class="card"><div class="label">Total Sessions</div><div class="value" id="total">0</div></div>
       <div class="card"><div class="label">Blocked Attempts</div><div class="value" id="rejected">0</div></div>
-      <div class="card"><div class="label">Uptime</div><div class="value small-val" id="uptime">0s</div></div>
-      <div class="card"><div class="label">Server RAM</div><div class="value small-val" id="ram">0 MB</div></div>
+      <div class="card"><div class="label">Uptime</div><div class="value small-val" id="uptime">Loading...</div></div>
+      <div class="card"><div class="label">Server RAM</div><div class="value small-val" id="ram">Loading...</div></div>
       <div class="card"><div class="label">CPU Load (1m)</div><div class="value small-val" id="cpu">0.00</div></div>
     </div>
 
     <div class="panel">
       <div class="panel-head">
         <h2>🖥️ Connected VMs & Sessions</h2>
-        <span class="live-dot" id="live-indicator">● Auto-updating every 1.5s</span>
+        <span class="live-dot" id="poll-indicator">● Auto-updating every 1.5s</span>
       </div>
       <div id="clients-wrap"><div class="empty">No active VMs or browsers connected right now.</div></div>
     </div>
@@ -285,96 +363,115 @@ const server = http.createServer((req, res) => {
   </div>
 
   <script>
-    document.getElementById('ws-example').textContent =
-      (location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/YOUR_PASSWORD/';
+    (function () {
+      var proto = window.location.protocol === 'https:' ? 'wss://' : 'ws://';
+      document.getElementById('ws-example').textContent = proto + window.location.host + '/YOUR_PASSWORD/';
 
-    let adminPassword = sessionStorage.getItem('bd_admin_pass') || '';
+      var cachedAdminPass = '';
+      var isCurrentlyOnline = true;
 
-    async function sendAdminAction(payload) {
-      if (!adminPassword) {
-        const entered = prompt('Enter server password to authorize this action:');
-        if (!entered) return;
-        adminPassword = entered.trim();
+      async function sendAdminCommand(payload) {
+        var pass = prompt('Enter server WISP_PASSWORD to confirm:', cachedAdminPass);
+        if (pass === null) return;
+        cachedAdminPass = pass;
+        payload.password = pass;
+
+        try {
+          var res = await fetch('/api/admin', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload)
+          });
+          var result = await res.json();
+          if (!res.ok || !result.ok) {
+            cachedAdminPass = '';
+            alert(result.error || 'Action failed.');
+          } else {
+            refresh();
+          }
+        } catch (err) {
+          alert('Request error: ' + err.message);
+        }
       }
-      const res = await fetch('/api/admin', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ ...payload, password: adminPassword })
+
+      document.getElementById('status-toggle-btn').addEventListener('click', function () {
+        var actionLabel = isCurrentlyOnline
+          ? 'Turn server OFFLINE? (This will kick all active VMs and reject new connections.)'
+          : 'Turn server ONLINE?';
+        if (confirm(actionLabel)) {
+          sendAdminCommand({ action: 'toggle_status' });
+        }
       });
-      const result = await res.json();
-      if (!result.ok) {
-        adminPassword = '';
-        sessionStorage.removeItem('bd_admin_pass');
-        alert(result.error || 'Action failed');
-      } else {
-        sessionStorage.setItem('bd_admin_pass', adminPassword);
-        refresh();
-      }
-    }
 
-    function escapeHtml(str) {
-      return String(str)
-        .replace(/&/g, '&amp;')
-        .replace(/</g, '&lt;')
-        .replace(/>/g, '&gt;')
-        .replace(/"/g, '&quot;');
-    }
+      document.addEventListener('click', function (e) {
+        var btn = e.target.closest('[data-action]');
+        if (!btn) return;
+        var action = btn.getAttribute('data-action');
+        var id = btn.getAttribute('data-id');
+        var ip = btn.getAttribute('data-ip');
+        sendAdminCommand({ action: action, id: id, ip: ip });
+      });
 
-    async function refresh() {
-      try {
-        const res = await fetch('/api/stats?t=' + Date.now(), { cache: 'no-store' });
-        const data = await res.json();
-        document.getElementById('status-badge').textContent = '● Online';
-        document.getElementById('status-badge').className = 'badge';
-        document.getElementById('active').textContent = data.activeConnections;
-        document.getElementById('total').textContent = data.totalConnections;
-        document.getElementById('rejected').textContent = data.rejectedConnections;
-        document.getElementById('uptime').textContent = data.uptime;
-        document.getElementById('ram').textContent = data.ramUsed;
-        document.getElementById('cpu').textContent = data.cpuLoad;
+      async function refresh() {
+        try {
+          var res = await fetch('/api/stats?t=' + Date.now(), { cache: 'no-store' });
+          var data = await res.json();
 
-        const wrap = document.getElementById('clients-wrap');
-        if (!data.activeClients.length) {
-          wrap.innerHTML = '<div class="empty">No active VMs or browsers connected right now.</div>';
-        } else {
-          let html = '<table><thead><tr><th>Session ID</th><th>IP Address</th><th>Connected</th><th>Client / Browser</th><th>Actions</th></tr></thead><tbody>';
-          for (const c of data.activeClients) {
-            html += '<tr>' +
-              '<td><code>' + escapeHtml(c.id) + '</code></td>' +
-              '<td>' + escapeHtml(c.ip) + '</td>' +
-              '<td>' + escapeHtml(c.connectedAt) + '</td>' +
-              '<td>' + escapeHtml(c.ua) + '</td>' +
-              '<td>' +
-                '<button class="btn-kick" onclick="sendAdminAction({action:\'disconnect\',id:\'' + escapeHtml(c.id) + '\'})">Disconnect</button>' +
-                '<button class="btn-ban" onclick="sendAdminAction({action:\'block\',ip:\'' + escapeHtml(c.ip) + '\'})">Block IP</button>' +
-              '</td>' +
-            '</tr>';
+          isCurrentlyOnline = Boolean(data.serverOnline);
+          var toggleBtn = document.getElementById('status-toggle-btn');
+          if (isCurrentlyOnline) {
+            toggleBtn.className = 'status-toggle online';
+            toggleBtn.textContent = '● Online (Click to Pause)';
+          } else {
+            toggleBtn.className = 'status-toggle offline';
+            toggleBtn.textContent = '● Offline (Click to Enable)';
           }
-          html += '</tbody></table>';
-          wrap.innerHTML = html;
-        }
 
-        const blockedPanel = document.getElementById('blocked-panel');
-        const blockedWrap = document.getElementById('blocked-wrap');
-        if (data.blockedIps && data.blockedIps.length > 0) {
-          blockedPanel.style.display = 'block';
-          let bHtml = '<table><thead><tr><th>Blocked IP</th><th>Action</th></tr></thead><tbody>';
-          for (const ip of data.blockedIps) {
-            bHtml += '<tr><td>' + escapeHtml(ip) + '</td><td><button class="btn-unban" onclick="sendAdminAction({action:\'unblock\',ip:\'' + escapeHtml(ip) + '\'})">Unblock</button></td></tr>';
+          document.getElementById('active').textContent = data.activeConnections;
+          document.getElementById('total').textContent = data.totalConnections;
+          document.getElementById('rejected').textContent = data.rejectedConnections;
+          document.getElementById('uptime').textContent = data.uptime;
+          document.getElementById('ram').textContent = data.ramUsed;
+          document.getElementById('cpu').textContent = data.cpuLoad;
+
+          var wrap = document.getElementById('clients-wrap');
+          if (!data.activeClients || data.activeClients.length === 0) {
+            wrap.innerHTML = '<div class="empty">No active VMs or browsers connected right now.</div>';
+          } else {
+            var rows = data.activeClients.map(function (c) {
+              return '<tr>' +
+                '<td><strong>' + c.id + '</strong></td>' +
+                '<td>' + c.ip + '</td>' +
+                '<td>' + c.connectedAt + '</td>' +
+                '<td>' + c.ua + '</td>' +
+                '<td>' +
+                  '<button type="button" class="btn-sm btn-kick" data-action="disconnect" data-id="' + c.id + '">Disconnect</button>' +
+                  '<button type="button" class="btn-sm btn-block" data-action="block" data-id="' + c.id + '" data-ip="' + c.ip + '">Block IP</button>' +
+                '</td>' +
+              '</tr>';
+            }).join('');
+
+            wrap.innerHTML = '<table><thead><tr><th>Session ID</th><th>IP Address</th><th>Connected</th><th>Client / Browser</th><th>Actions</th></tr></thead><tbody>' + rows + '</tbody></table>';
           }
-          bHtml += '</tbody></table>';
-          blockedWrap.innerHTML = bHtml;
-        } else {
-          blockedPanel.style.display = 'none';
-        }
-      } catch (e) {
-        document.getElementById('status-badge').textContent = '● Reconnecting...';
-        document.getElementById('status-badge').className = 'badge offline';
-      }
-    }
 
-    refresh();
-    setInterval(refresh, 1500);
+          var blockedPanel = document.getElementById('blocked-panel');
+          var blockedWrap = document.getElementById('blocked-wrap');
+          if (data.blockedIps && data.blockedIps.length > 0) {
+            blockedPanel.style.display = 'block';
+            blockedWrap.innerHTML = data.blockedIps.map(function (ip) {
+              return '<span class="ip-pill"><span>' + ip + '</span><button type="button" class="btn-sm btn-unblock" data-action="unblock" data-ip="' + ip + '">Unblock</button></span>';
+            }).join('');
+          } else {
+            blockedPanel.style.display = 'none';
+          }
+        } catch (err) {
+          document.getElementById('poll-indicator').textContent = '● Reconnecting...';
+        }
+      }
+
+      refresh();
+      setInterval(refresh, 1500);
+    })();
   </script>
 </body>
 </html>`);
@@ -382,6 +479,13 @@ const server = http.createServer((req, res) => {
 
 server.on('upgrade', (req, socket, head) => {
   const clientIp = getClientIp(req);
+
+  if (!stats.serverOnline) {
+    stats.rejectedConnections++;
+    socket.write('HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n');
+    socket.destroy();
+    return;
+  }
 
   if (stats.blockedIps.has(clientIp)) {
     stats.rejectedConnections++;
@@ -391,13 +495,15 @@ server.on('upgrade', (req, socket, head) => {
   }
 
   const rawPath = new URL(req.url, 'http://localhost').pathname;
-  const decodedPath = decodeURIComponent(rawPath);
+  let decodedPath = rawPath;
+  try {
+    decodedPath = decodeURIComponent(rawPath);
+  } catch {}
   const segments = decodedPath.split('/').filter(Boolean);
-  const firstSegment = segments[0] || '';
+  const firstSegment = segments.length > 0 ? segments[0] : '';
 
   if (firstSegment !== PASSWORD) {
     stats.rejectedConnections++;
-    console.log(`[Rejected] IP=${clientIp} Expected="${PASSWORD}", got="${firstSegment}"`);
     socket.write('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n');
     socket.destroy();
     return;
@@ -417,14 +523,14 @@ server.on('upgrade', (req, socket, head) => {
   });
 
   socket.on('close', () => {
-    stats.activeConnections = Math.max(0, stats.activeConnections - 1);
-    stats.clients.delete(id);
     stats.sockets.delete(id);
+    stats.clients.delete(id);
+    stats.activeConnections = Math.max(0, stats.clients.size);
   });
 
   wisp.routeRequest(req, socket, head);
 });
 
 server.listen(PORT, '0.0.0.0', () => {
-  console.log(`Password-protected Wisp server listening on ${PORT} (Password length: ${PASSWORD.length})`);
+  console.log('Password-protected Wisp server listening on ' + PORT);
 });
