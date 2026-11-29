@@ -33,7 +33,8 @@ function formatUptime(ms) {
 const server = http.createServer((req, res) => {
   if (req.url === '/api/stats') {
     const mem = process.memoryUsage();
-    const load1m = Array.isArray(os.loadavg()) ? os.loadavg()[0] : 0;
+    const loads = os.loadavg();
+    const load1m = Array.isArray(loads) && loads.length > 0 ? loads[0] : 0;
     res.writeHead(200, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify({
       status: 'Online',
@@ -158,7 +159,7 @@ const server = http.createServer((req, res) => {
     <header>
       <h1>⚡ BD Private Wisp Relay</h1>
       <div class="header-actions">
-        <a class="gh-btn" href="https://github.com" target="_blank" rel="noreferrer">⭐ GitHub Repo</a>
+        <a class="gh-btn" href="https://github.com/BD1493/Wisp-server-repo" target="_blank" rel="noreferrer">⭐ GitHub Repo</a>
         <span class="badge">● Online</span>
       </div>
     </header>
@@ -180,10 +181,10 @@ const server = http.createServer((req, res) => {
     <div class="panel">
       <h2>🔌 How to Connect & Deploy Your Own Free Server</h2>
       <p>This relay tunnels TCP traffic over WebSockets for WebAssembly VMs (like <strong>firefox-wasm</strong>) and Wisp proxies (like <strong>Ultraviolet</strong> / <strong>Scramjet</strong>).</p>
-      <div class="code-box" id="ws-example">wss://://onrender.com</div>
+      <div class="code-box" id="ws-example">wss://bdwispserver.onrender.com/YOUR_PASSWORD/</div>
       <ol class="steps">
         <li><strong>Connect to this server:</strong> Paste the WebSocket URL above (replacing <code>YOUR_PASSWORD</code> with your server key) into your Wisp client or VM launcher.</li>
-        <li><strong>Make your own free Wisp server:</strong> Fork or clone the source code from <a href="https://github.com" target="_blank" rel="noreferrer">://github.com</a>.</li>
+        <li><strong>Make your own free Wisp server:</strong> Fork or clone the source code from <a href="https://github.com/BD1493/Wisp-server-repo" target="_blank" rel="noreferrer">github.com/BD1493/Wisp-server-repo</a>.</li>
         <li><strong>Deploy for $0 on Render:</strong> Create a free <strong>Web Service</strong> on <a href="https://render.com" target="_blank" rel="noreferrer">Render.com</a>, connect your forked repo, and add an environment variable named <code>WISP_PASSWORD</code> with your secret password.</li>
         <li><strong>Keep it awake 24/7 (Optional):</strong> Add your Render <code>https://</code> URL to a free monitor on <a href="https://uptimerobot.com" target="_blank" rel="noreferrer">UptimeRobot</a> to ping it every 10 minutes.</li>
       </ol>
@@ -224,7 +225,8 @@ const server = http.createServer((req, res) => {
 server.on('upgrade', (req, socket, head) => {
   const rawPath = new URL(req.url, 'http://localhost').pathname;
   const decodedPath = decodeURIComponent(rawPath);
-  const firstSegment = decodedPath.split('/').filter(Boolean)[0] || '';
+  const segments = decodedPath.split('/').filter(Boolean);
+  const firstSegment = segments.length > 0 ? segments[0] : '';
 
   if (firstSegment !== PASSWORD) {
     stats.rejectedConnections++;
@@ -249,8 +251,10 @@ server.on('upgrade', (req, socket, head) => {
     stats.activeConnections = Math.max(0, stats.activeConnections - 1);
     stats.clients.delete(id);
   });
+
   wisp.routeRequest(req, socket, head);
-  });
-  server.listen(PORT, '0.0.0.0', () => {
-  console.log(Password-protected Wisp server listening on ${PORT} (Password length: ${PASSWORD.length}));
-  });
+});
+
+server.listen(PORT, '0.0.0.0', () => {
+  console.log(`Password-protected Wisp server listening on ${PORT} (Password length: ${PASSWORD.length})`);
+});
